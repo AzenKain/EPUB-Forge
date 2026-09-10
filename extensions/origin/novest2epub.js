@@ -198,8 +198,27 @@ function parseJSONResponse(resp, context) {
   }
 }
 
+function isNovestRateLimited(resp) {
+  if (!resp) return false;
+  if (resp.Status === 429) return true;
+  const body = String(resp.Body || "");
+  return body.indexOf("Đọc chậm lại nhé") !== -1 ||
+         body.indexOf("Bạn đang đọc quá nhanh") !== -1 ||
+         (body.indexOf("lucide-clock") !== -1 && body.indexOf("giây trước khi tiếp tục") !== -1);
+}
+
+function parseNovestRateLimitWaitSeconds(body) {
+  const text = String(body || "");
+  const m = text.match(/đợi.*?(\d+).*?giây/i) || text.match(/(\d+)\s*giây trước khi tiếp tục/i);
+  if (m) {
+    const sec = parseInt(m[1], 10);
+    if (!isNaN(sec) && sec > 0) return sec + 2;
+  }
+  return 45;
+}
+
 function fetchWithRetry(session, url, headers, maxAttempts) {
-  if (!maxAttempts) maxAttempts = 6;
+  if (!maxAttempts) maxAttempts = 8;
   let attempt = 0;
   let is403 = false;
   while (attempt < maxAttempts) {
@@ -210,6 +229,15 @@ function fetchWithRetry(session, url, headers, maxAttempts) {
       } else {
         resp = session.Get(url, headers || {});
       }
+
+      if (resp && isNovestRateLimited(resp)) {
+        const waitSec = parseNovestRateLimitWaitSeconds(resp.Body);
+        console.log("  [*] Novest giới hạn tốc độ (\"Đọc chậm lại nhé!\"). Đang đợi " + waitSec + "s để tiếp tục (" + (attempt + 1) + "/" + maxAttempts + ")...");
+        utils.sleep(waitSec * 1000);
+        attempt++;
+        continue;
+      }
+
       if (resp && resp.Status >= 200 && resp.Status < 300) return resp;
       if (resp && resp.Status === 403) {
         is403 = true;
@@ -633,7 +661,7 @@ function lockedChapterPlaceholder(chapterTitle, chapterURL) {
 }
 
 function fetchChapterContent(session, chapter, auth) {
-  const resp = fetchWithRetry(session, chapter.url, {}, 5);
+  const resp = fetchWithRetry(session, chapter.url, {}, 8);
   if (!resp || resp.Status !== 200) {
     if (resp && resp.Status === 403) {
       return { title: chapter.title, content: "", isLocked: true, is403: true };
@@ -644,6 +672,22 @@ function fetchChapterContent(session, chapter, auth) {
   const flightStream = getNextFlightStream(resp.Body);
   const chapIdx = flightStream.indexOf('"chapter":');
   if (chapIdx === -1) {
+    if (isNovestRateLimited(resp) || flightStream.indexOf("Đọc chậm lại nhé") !== -1 || flightStream.indexOf("Bạn đang đọc quá nhanh") !== -1) {
+      const waitSec = parseNovestRateLimitWaitSeconds(flightStream || resp.Body);
+      console.log("  [*] Novest giới hạn tốc độ (\"Đọc chậm lại nhé!\"). Đang đợi " + waitSec + "s để thử lại...");
+      utils.sleep(waitSec * 1000);
+      return fetchChapterContent(session, chapter, auth);
+    }
+    if (flightStream.indexOf("GuestGate") !== -1 || (resp.Body && resp.Body.indexOf("GuestGate") !== -1)) {
+      console.log("  [*] Chương yêu cầu đăng nhập tài khoản Novest (GuestGate): " + chapter.title);
+      return {
+        id: chapter.id,
+        title: chapter.title,
+        content: "",
+        isLocked: true,
+        is403: false
+      };
+    }
     throw new Error("Không tìm thấy dữ liệu chapter trong trang: " + chapter.title);
   }
 
@@ -729,8 +773,8 @@ function buildVolumeEbook(session, volume, seriesInfo, auth, failedChapters) {
       rawHtml: true
     });
 
-    // Rate limiting: 300ms delay between chapters
-    utils.sleep(300);
+    // Delay between chapters
+    utils.sleep(800);
   }
 
   if (resultChapters.length === 0) {
