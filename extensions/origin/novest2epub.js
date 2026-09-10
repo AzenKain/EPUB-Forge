@@ -327,14 +327,20 @@ function getNextFlightStream(html) {
 }
 
 function getFlightRefContent(stream, refKey) {
-  const marker1 = "\n" + refKey + ":";
-  let pos = stream.indexOf(marker1);
-  if (pos === -1 && stream.startsWith(refKey + ":")) pos = 0;
+  if (!stream || !refKey) return "";
+  const escaped = String(refKey).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp("(?:^|[\\r\\n}\\];,])(" + escaped + ":)");
+  const match = regex.exec(stream);
+  let pos = -1;
+  if (match) {
+    pos = match.index + (match[0].length - match[1].length);
+  } else {
+    pos = stream.indexOf(refKey + ":");
+  }
   if (pos === -1) return "";
 
-  const start = pos === 0 ? 0 : pos + 1;
-  const afterColon = stream.slice(start + refKey.length + 1);
-  
+  const afterColon = stream.slice(pos + refKey.length + 1);
+
   if (afterColon.startsWith("T")) {
     const commaIdx = afterColon.indexOf(",");
     if (commaIdx !== -1) {
@@ -345,13 +351,22 @@ function getFlightRefContent(stream, refKey) {
       }
     }
   }
-  
+
   if (afterColon.startsWith('"')) {
-    const endQuote = afterColon.indexOf('"', 1);
-    if (endQuote !== -1) {
-      try {
-        return JSON.parse(afterColon.slice(0, endQuote + 1));
-      } catch (e) {}
+    let inEscape = false;
+    for (let i = 1; i < afterColon.length; i++) {
+      const ch = afterColon[i];
+      if (inEscape) {
+        inEscape = false;
+      } else if (ch === "\\") {
+        inEscape = true;
+      } else if (ch === '"') {
+        try {
+          return JSON.parse(afterColon.slice(0, i + 1));
+        } catch (e) {
+          break;
+        }
+      }
     }
   }
 
